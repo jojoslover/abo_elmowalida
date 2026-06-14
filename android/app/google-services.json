@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "246364544665",
+    "project_id": "abo-el-mowalida-tycoon",
+    "storage_bucket": "abo-el-mowalida-tycoon.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:246364544665:android:50c044100335c518cde208",
+        "android_client_info": {
+          "package_name": "com.alchalabi.abo_elmowalida.abo_elmowalida"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCGqwXOCnxefIGqoq5m21Ti0r5ty4GlbIU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

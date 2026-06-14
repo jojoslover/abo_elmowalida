@@ -1,0 +1,491 @@
+// File name: lib/state/game_economy_provider.dart
+
+import 'dart:async';
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/game_models.dart';
+
+final selectedGeneratorIdProvider = StateProvider<String?>((ref) => null);
+
+class GameEvent {
+  final String title;
+  final String description;
+  final IconData icon;
+  final Color color;
+
+  const GameEvent({
+    required this.title,
+    required this.description,
+    required this.icon,
+    required this.color,
+  });
+}
+
+// --- NEW: Offline Report Model ---
+class OfflineReport {
+  final int minutesAway;
+  final double earnedIqd;
+  final double fuelBurned;
+
+  const OfflineReport({
+    required this.minutesAway,
+    required this.earnedIqd,
+    required this.fuelBurned,
+  });
+}
+
+class GameStateContainer {
+  final PlayerProfile profile;
+  final List<GeneratorState> generators;
+  final double currentMarketFuelPrice;
+  final int priceTrend;
+  final List<double> priceHistory;
+  final String activeCampaignName;
+  final int campaignTimeRemaining;
+  final double customerAttractionChance;
+  final GameEvent? activeEventDialog;
+  final bool isHeatwaveActive;
+  final int heatwaveTimeRemaining;
+
+  // --- NEW: Report State ---
+  final OfflineReport? offlineReport;
+
+  GameStateContainer({
+    required this.profile,
+    required this.generators,
+    required this.currentMarketFuelPrice,
+    required this.priceTrend,
+    required this.priceHistory,
+    required this.activeCampaignName,
+    required this.campaignTimeRemaining,
+    required this.customerAttractionChance,
+    required this.activeEventDialog,
+    required this.isHeatwaveActive,
+    required this.heatwaveTimeRemaining,
+    required this.offlineReport,
+  });
+
+  GameStateContainer copyWith({
+    PlayerProfile? profile,
+    List<GeneratorState>? generators,
+    double? currentMarketFuelPrice,
+    int? priceTrend,
+    List<double>? priceHistory,
+    String? activeCampaignName,
+    int? campaignTimeRemaining,
+    double? customerAttractionChance,
+    GameEvent? activeEventDialog,
+    bool? isHeatwaveActive,
+    int? heatwaveTimeRemaining,
+    OfflineReport? offlineReport,
+    bool clearOfflineReport = false, // Flag to dismiss the popup
+  }) {
+    return GameStateContainer(
+      profile: profile ?? this.profile,
+      generators: generators ?? this.generators,
+      currentMarketFuelPrice: currentMarketFuelPrice ?? this.currentMarketFuelPrice,
+      priceTrend: priceTrend ?? this.priceTrend,
+      priceHistory: priceHistory ?? this.priceHistory,
+      activeCampaignName: activeCampaignName ?? this.activeCampaignName,
+      campaignTimeRemaining: campaignTimeRemaining ?? this.campaignTimeRemaining,
+      customerAttractionChance: customerAttractionChance ?? this.customerAttractionChance,
+      activeEventDialog: activeEventDialog != null ? (activeEventDialog.title.isEmpty ? null : activeEventDialog) : this.activeEventDialog,
+      isHeatwaveActive: isHeatwaveActive ?? this.isHeatwaveActive,
+      heatwaveTimeRemaining: heatwaveTimeRemaining ?? this.heatwaveTimeRemaining,
+      offlineReport: clearOfflineReport ? null : (offlineReport ?? this.offlineReport),
+    );
+  }
+}
+
+class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
+  Timer? _gameLoopTimer;
+  Timer? _autoSaveTimer;
+  final Random _random = Random();
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+
+  static const double baseFuelPrice = 500.0;
+  static const double ampsPerCustomer = 5.0;
+  static const double iqdPerAmpPerTick = 2.0;
+
+  int _tickCounter = 0;
+
+  GameEconomyNotifier() : super(_initialState()) {
+    _loadFromFirebase();
+    _startGameLoop();
+    _startAutoSaveLoop();
+  }
+
+  static GameStateContainer _initialState() {
+    return GameStateContainer(
+      profile: const PlayerProfile(
+        uid: "local_dev_user",
+        level: 1,
+        balanceIqd: 200000.0,
+        goldenDinar: 10,
+        fuelReservesLiters: 800.0,
+        maxFuelCapacity: 5000.0,
+        totalCustomers: 8,
+        reputationStars: 4.5,
+      ),
+      generators: [
+        const GeneratorState(
+          id: "gen_001",
+          modelName: "Scrap Tiger (Used)",
+          capacityAmps: 50,
+          fuelConsumptionPerHour: 12.0,
+          currentHealth: 0.95,
+          gridX: 100.0,
+          gridY: 300.0,
+          isRunning: true,
+        )
+      ],
+      currentMarketFuelPrice: baseFuelPrice,
+      priceTrend: 0,
+      priceHistory: List.filled(20, baseFuelPrice),
+      activeCampaignName: "None",
+      campaignTimeRemaining: 0,
+      customerAttractionChance: 0.0,
+      activeEventDialog: null,
+      isHeatwaveActive: false,
+      heatwaveTimeRemaining: 0,
+      offlineReport: null,
+    );
+  }
+
+  Future<void> _loadFromFirebase() async {
+    try {
+      final docId = state.profile.uid;
+      final doc = await _db.collection('users').doc(docId).get();
+
+      if (doc.exists && doc.data() != null) {
+        final data = doc.data()!;
+        final loadedProfile = PlayerProfile.fromMap(data['profile']);
+        final List<dynamic> genList = data['generators'] ?? [];
+        final loadedGenerators = genList.map((g) => GeneratorState.fromMap(g)).toList();
+
+        // --- OFFLINE EARNINGS CALCULATION ---
+        int lastSavedEpoch = data['lastSavedEpoch'] ?? DateTime.now().millisecondsSinceEpoch;
+        int secondsAway = (DateTime.now().millisecondsSinceEpoch - lastSavedEpoch) ~/ 1000;
+
+        OfflineReport? report;
+        double addedOfflineIqd = 0.0;
+        double burnedOfflineFuel = 0.0;
+
+        // Only calculate if they were away for more than 1 minute (60s)
+        if (secondsAway > 60) {
+          // Cap offline earnings at 4 hours (14400 seconds)
+          int simulatedSeconds = min(secondsAway, 14400);
+
+          double gridBurnPerSecond = 0.0;
+          double gridProductionAmps = 0.0;
+
+          for (var gen in loadedGenerators) {
+            if (gen.isRunning && gen.currentHealth > 0.0) {
+              gridBurnPerSecond += (gen.fuelConsumptionPerHour / 3600.0);
+              gridProductionAmps += gen.capacityAmps;
+            }
+          }
+
+          double demandedAmps = loadedProfile.totalCustomers * ampsPerCustomer;
+
+          // Calculate how many seconds their fuel actually lasted
+          double totalFuelNeeded = gridBurnPerSecond * simulatedSeconds;
+          double actualSecondsRan = totalFuelNeeded > loadedProfile.fuelReservesLiters
+              ? (gridBurnPerSecond > 0 ? loadedProfile.fuelReservesLiters / gridBurnPerSecond : 0)
+              : simulatedSeconds.toDouble();
+
+          burnedOfflineFuel = gridBurnPerSecond * actualSecondsRan;
+
+          // Calculate offline profits
+          if (gridProductionAmps > 0) {
+            double effectiveAmps = min(gridProductionAmps, demandedAmps);
+            addedOfflineIqd = effectiveAmps * iqdPerAmpPerTick * actualSecondsRan;
+          }
+
+          report = OfflineReport(
+            minutesAway: secondsAway ~/ 60,
+            earnedIqd: addedOfflineIqd,
+            fuelBurned: burnedOfflineFuel,
+          );
+        }
+
+        // Apply offline math to the loaded profile
+        final finalProfile = loadedProfile.copyWith(
+          balanceIqd: loadedProfile.balanceIqd + addedOfflineIqd,
+          fuelReservesLiters: max(0, loadedProfile.fuelReservesLiters - burnedOfflineFuel),
+        );
+
+        state = state.copyWith(
+          profile: finalProfile,
+          generators: loadedGenerators,
+          offlineReport: report, // This triggers the UI popup!
+        );
+
+      } else {
+        _syncToFirebase();
+      }
+    } catch (e) {
+      print("Error loading from Firebase: $e");
+    }
+  }
+
+  void _syncToFirebase() {
+    try {
+      final docId = state.profile.uid;
+      final payload = {
+        'profile': state.profile.toMap(),
+        'generators': state.generators.map((g) => g.toMap()).toList(),
+        'lastSavedEpoch': DateTime.now().millisecondsSinceEpoch, // Use Epoch for easy math
+      };
+      _db.collection('users').doc(docId).set(payload, SetOptions(merge: true));
+    } catch (e) {
+      print("Failed to sync to Firebase: $e");
+    }
+  }
+
+  void _startAutoSaveLoop() {
+    _autoSaveTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
+      _syncToFirebase();
+    });
+  }
+
+  void _startGameLoop() {
+    _gameLoopTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      _processEconomyTick();
+    });
+  }
+
+  int getCustomersNeededForNextLevel(int currentLevel) {
+    return (currentLevel + 1) * 15;
+  }
+
+  void _processEconomyTick() {
+    _tickCounter++;
+
+    bool currentHeatwaveStatus = state.isHeatwaveActive;
+    int currentHeatwaveTimer = state.heatwaveTimeRemaining;
+
+    if (currentHeatwaveTimer > 0) {
+      currentHeatwaveTimer--;
+      if (currentHeatwaveTimer == 0) currentHeatwaveStatus = false;
+    }
+
+    double newFuelPrice = state.currentMarketFuelPrice;
+    int currentTrend = state.priceTrend;
+    List<double> updatedHistory = List.from(state.priceHistory);
+    GameEvent? newEventDialog = state.activeEventDialog;
+    var currentProfile = state.profile;
+
+    if (_tickCounter % 20 == 0 && _random.nextDouble() < 0.25) {
+      int eventType = _random.nextInt(4);
+      switch (eventType) {
+        case 0:
+          newEventDialog = const GameEvent(title: "Baghdad Heatwave!", description: "Generators degrade 5x faster for 30s.", icon: Icons.thermostat, color: Colors.redAccent);
+          currentHeatwaveStatus = true;
+          currentHeatwaveTimer = 30;
+          break;
+        case 1:
+          newEventDialog = const GameEvent(title: "Fuel Subsidy", description: "Prices crashed to 150 IQD!", icon: Icons.local_gas_station, color: Colors.greenAccent);
+          newFuelPrice = 150.0;
+          currentTrend = -1;
+          break;
+        case 2:
+          newEventDialog = const GameEvent(title: "Cable Theft!", description: "Thieves stole lines. Lost 25,000 IQD.", icon: Icons.warning, color: Colors.orangeAccent);
+          currentProfile = currentProfile.copyWith(balanceIqd: max(0, currentProfile.balanceIqd - 25000));
+          break;
+        case 3:
+          newEventDialog = const GameEvent(title: "Viral Praise", description: "5 new houses hooked up to your grid!", icon: Icons.thumb_up, color: Colors.blueAccent);
+          currentProfile = currentProfile.copyWith(totalCustomers: currentProfile.totalCustomers + 5);
+          break;
+      }
+    }
+
+    if (_tickCounter % 5 == 0 && newEventDialog == state.activeEventDialog) {
+      double shift = (_random.nextDouble() * 100) - 50;
+      newFuelPrice = (newFuelPrice + shift).clamp(200.0, 1200.0);
+      currentTrend = shift >= 0 ? 1 : -1;
+      updatedHistory.add(newFuelPrice);
+      if (updatedHistory.length > 20) updatedHistory.removeAt(0);
+    }
+
+    var updatedGenerators = <GeneratorState>[];
+    double totalFuelBurnedThisTick = 0.0;
+    double totalAmpsProduced = 0.0;
+
+    for (var gen in state.generators) {
+      if (gen.isRunning && currentProfile.fuelReservesLiters > 0 && gen.currentHealth > 0.0) {
+        final double fuelBurnPerSecond = gen.fuelConsumptionPerHour / 3600.0;
+        totalFuelBurnedThisTick += fuelBurnPerSecond;
+        double structuralWear = currentHeatwaveStatus ? 0.005 : 0.001;
+        double newHealth = (gen.currentHealth - structuralWear).clamp(0.0, 1.0);
+        totalAmpsProduced += gen.capacityAmps;
+        updatedGenerators.add(gen.copyWith(
+          currentHealth: newHealth,
+          isRunning: newHealth > 0.0,
+        ));
+      } else {
+        updatedGenerators.add(gen.copyWith(isRunning: false));
+      }
+    }
+
+    double remainingFuel = currentProfile.fuelReservesLiters - totalFuelBurnedThisTick;
+    if (remainingFuel < 0) remainingFuel = 0;
+
+    int newCustomers = currentProfile.totalCustomers;
+    int currentCampaignTime = state.campaignTimeRemaining;
+    String currentCampaignName = state.activeCampaignName;
+    double currentChance = state.customerAttractionChance;
+
+    if (currentCampaignTime > 0) {
+      currentCampaignTime--;
+      if (_random.nextDouble() < currentChance) newCustomers++;
+      if (currentCampaignTime == 0) {
+        currentCampaignName = "None";
+        currentChance = 0.0;
+      }
+    }
+
+    double totalAmpsDemanded = newCustomers * ampsPerCustomer;
+    double earnings = 0.0;
+    double newReputation = currentProfile.reputationStars;
+
+    if (totalAmpsProduced > 0) {
+      if (totalAmpsProduced >= totalAmpsDemanded) {
+        earnings = totalAmpsDemanded * iqdPerAmpPerTick;
+        newReputation = (newReputation + 0.001).clamp(1.0, 5.0);
+      } else {
+        earnings = totalAmpsProduced * iqdPerAmpPerTick;
+        newReputation = (newReputation - 0.005).clamp(1.0, 5.0);
+      }
+    } else {
+      newReputation = (newReputation - 0.01).clamp(1.0, 5.0);
+    }
+
+    int newLevel = currentProfile.level;
+    double bonusBalance = 0.0;
+    int bonusGD = 0;
+    double newMaxFuel = currentProfile.maxFuelCapacity;
+
+    if (newCustomers >= getCustomersNeededForNextLevel(newLevel) && newReputation >= 3.0) {
+      newLevel++;
+      bonusBalance = 250000.0;
+      bonusGD = 5;
+      newMaxFuel += 2000.0;
+    }
+
+    state = state.copyWith(
+      generators: updatedGenerators,
+      currentMarketFuelPrice: newFuelPrice,
+      priceTrend: currentTrend,
+      priceHistory: updatedHistory,
+      activeCampaignName: currentCampaignName,
+      campaignTimeRemaining: currentCampaignTime,
+      customerAttractionChance: currentChance,
+      activeEventDialog: newEventDialog,
+      isHeatwaveActive: currentHeatwaveStatus,
+      heatwaveTimeRemaining: currentHeatwaveTimer,
+      profile: currentProfile.copyWith(
+        level: newLevel,
+        maxFuelCapacity: newMaxFuel,
+        goldenDinar: currentProfile.goldenDinar + bonusGD,
+        fuelReservesLiters: remainingFuel,
+        balanceIqd: currentProfile.balanceIqd + earnings + bonusBalance,
+        totalCustomers: newCustomers,
+        reputationStars: newReputation,
+      ),
+    );
+  }
+
+  void clearActiveEvent() {
+    state = state.copyWith(activeEventDialog: const GameEvent(title: "", description: "", icon: Icons.error, color: Colors.black));
+  }
+
+  // --- NEW: Dismiss the Offline Report ---
+  void dismissOfflineReport() {
+    state = state.copyWith(clearOfflineReport: true);
+  }
+
+  void toggleGenerator(String id) {
+    state = state.copyWith(generators: state.generators.map((gen) {
+      if (gen.id == id && gen.currentHealth > 0.0) return gen.copyWith(isRunning: !gen.isRunning);
+      return gen;
+    }).toList());
+    _syncToFirebase();
+  }
+
+  void repairGenerator(String id, double structuralCost) {
+    if (state.profile.balanceIqd >= structuralCost) {
+      state = state.copyWith(
+        profile: state.profile.copyWith(balanceIqd: state.profile.balanceIqd - structuralCost),
+        generators: state.generators.map((gen) {
+          return gen.id == id ? gen.copyWith(currentHealth: 1.0, isRunning: true) : gen;
+        }).toList(),
+      );
+      _syncToFirebase();
+    }
+  }
+
+  void startMarketingCampaign(String name, double cost, int durationSeconds, double chancePerSecond) {
+    if (state.profile.balanceIqd >= cost && state.campaignTimeRemaining == 0) {
+      state = state.copyWith(
+        activeCampaignName: name,
+        campaignTimeRemaining: durationSeconds,
+        customerAttractionChance: chancePerSecond,
+        profile: state.profile.copyWith(balanceIqd: state.profile.balanceIqd - cost),
+      );
+      _syncToFirebase();
+    }
+  }
+
+  void buyGenerator(String modelName, double cost, double amps, double fuelBurn) {
+    if (state.profile.balanceIqd >= cost) {
+      final newBalance = state.profile.balanceIqd - cost;
+      final double spawnOffset = state.generators.length * 80.0;
+      final newGen = GeneratorState(
+        id: "gen_${DateTime.now().millisecondsSinceEpoch}",
+        modelName: modelName,
+        capacityAmps: amps,
+        fuelConsumptionPerHour: fuelBurn,
+        currentHealth: 1.0,
+        gridX: 100.0 + spawnOffset,
+        gridY: 300.0,
+        isRunning: true,
+      );
+      state = state.copyWith(
+        profile: state.profile.copyWith(balanceIqd: newBalance),
+        generators: [...state.generators, newGen],
+      );
+      _syncToFirebase();
+    }
+  }
+
+  void purchaseFuel(double liters) {
+    final totalCost = liters * state.currentMarketFuelPrice;
+    final maxAllowedToBuy = state.profile.maxFuelCapacity - state.profile.fuelReservesLiters;
+    final actualLitersToBuy = liters > maxAllowedToBuy ? maxAllowedToBuy : liters;
+    final actualCost = actualLitersToBuy * state.currentMarketFuelPrice;
+
+    if (state.profile.balanceIqd >= actualCost && actualLitersToBuy > 0) {
+      state = state.copyWith(
+        profile: state.profile.copyWith(
+          balanceIqd: state.profile.balanceIqd - actualCost,
+          fuelReservesLiters: state.profile.fuelReservesLiters + actualLitersToBuy,
+        ),
+      );
+      _syncToFirebase();
+    }
+  }
+
+  @override
+  void dispose() {
+    _gameLoopTimer?.cancel();
+    _autoSaveTimer?.cancel();
+    super.dispose();
+  }
+}
+
+final gameEconomyProvider = StateNotifierProvider<GameEconomyNotifier, GameStateContainer>((ref) {
+  return GameEconomyNotifier();
+});
