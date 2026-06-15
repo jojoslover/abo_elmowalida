@@ -460,7 +460,8 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         maxFuelCapacity: currentProfile.maxFuelCapacity,
         goldenDinar: currentProfile.goldenDinar,
         fuelReservesLiters: remainingFuel,
-        balanceIqd: currentProfile.balanceIqd + netCashflow,
+        // BUG FIX 1: Ensure balanceIqd never drops below 0!
+        balanceIqd: max(0.0, currentProfile.balanceIqd + netCashflow),
         totalCustomers: newCustomers,
         reputationStars: newReputation,
       ),
@@ -637,7 +638,7 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     }
   }
 
-  
+
   void hireFuelDriver() {
     double hiringBonus = 200000;
     if (state.profile.balanceIqd >= hiringBonus && !state.profile.hasFuelDriver) {

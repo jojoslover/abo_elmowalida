@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../state/game_economy_provider.dart';
 import 'map_selection_overlay.dart';
 
-
 class RealtimeDashboardHud extends ConsumerWidget {
   const RealtimeDashboardHud({super.key});
 
@@ -21,9 +20,19 @@ class RealtimeDashboardHud extends ConsumerWidget {
     double totalDemanded = profile.totalCustomers * 5.0;
     Color gridColor = totalProduced >= totalDemanded ? Colors.greenAccent : Colors.redAccent;
 
-    // --- Progression Math for UI ---
-    final int customersNeeded = ref.read(gameEconomyProvider.notifier).getCustomersNeededForNextLevel(profile.level);
-    final double xpProgress = (profile.totalCustomers / customersNeeded).clamp(0.0, 1.0);
+    // --- BUG FIX 2: Fixed Progression Math for UI ---
+    final int customersNeededForNext = ref.read(gameEconomyProvider.notifier).getCustomersNeededForNextLevel(profile.level);
+
+    // Get the base customer requirement of the previous level to calculate true progress in THIS level
+    final int baseCustomersForCurrentLevel = profile.level == 1 ? 0 : ref.read(gameEconomyProvider.notifier).getCustomersNeededForNextLevel(profile.level - 1);
+
+    final int currentLevelProgress = profile.totalCustomers - baseCustomersForCurrentLevel;
+    final int requiredForNextLevel = customersNeededForNext - baseCustomersForCurrentLevel;
+
+    final double xpProgress = (currentLevelProgress / requiredForNextLevel).clamp(0.0, 1.0);
+
+    // Dynamic warning flag if they meet the threshold but lack reputation
+    final bool stuckOnReputation = profile.totalCustomers >= customersNeededForNext && profile.reputationStars < 3.0;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
@@ -55,7 +64,6 @@ class RealtimeDashboardHud extends ConsumerWidget {
                     );
                   },
                 ),
-                // You can display current district name here if you want!
                 Text(
                   "District: ${profile.currentDistrict.toUpperCase()}",
                   style: const TextStyle(color: Colors.white54, fontSize: 10, letterSpacing: 1),
@@ -76,15 +84,24 @@ class RealtimeDashboardHud extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text("Next Level: ${profile.totalCustomers} / $customersNeeded Customers",
-                          style: const TextStyle(color: Colors.white70, fontSize: 10)),
+                      // UI Warning if stuck on reputation!
+                      Text(
+                          stuckOnReputation
+                              ? "Need 3.0+ Stars to Level Up!"
+                              : "Next Level: ${profile.totalCustomers} / $customersNeededForNext Customers",
+                          style: TextStyle(
+                              color: stuckOnReputation ? Colors.redAccent : Colors.white70,
+                              fontSize: 10,
+                              fontWeight: stuckOnReputation ? FontWeight.bold : FontWeight.normal
+                          )
+                      ),
                       const SizedBox(height: 4),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(4),
                         child: LinearProgressIndicator(
                           value: xpProgress,
                           backgroundColor: Colors.white10,
-                          color: Colors.blueAccent,
+                          color: stuckOnReputation ? Colors.redAccent : Colors.blueAccent,
                           minHeight: 6,
                         ),
                       ),
