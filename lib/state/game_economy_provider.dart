@@ -339,7 +339,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     double totalAmpsProduced = 0.0;
     double employeeRepairCosts = 0.0;
 
-    // --- ADD MULTIPLIER HERE ---
     double efficiencyMultiplier = 1.0 - (currentProfile.globalFuelEfficiencyLevel * 0.05);
 
     for (var entry in state.districtGenerators.entries) {
@@ -352,7 +351,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         double newHealth = gen.currentHealth;
 
         if (isRunning && currentProfile.fuelReservesLiters > 0 && newHealth > 0.0) {
-          // --- APPLY MULTIPLIER TO BURN RATE ---
           final double fuelBurnPerSecond = (gen.fuelConsumptionPerHour * efficiencyMultiplier) / 3600.0;
           totalFuelBurnedThisTick += fuelBurnPerSecond;
           double structuralWear = currentHeatwaveStatus ? 0.005 : 0.001;
@@ -432,6 +430,7 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
 
     double netCashflow = earnings - employeeRepairCosts - autoFuelCost - salaryDeductions;
 
+    // --- BUG FIX: Calculating level ups safely ---
     int newLevel = currentProfile.level;
     double bonusBalance = 0.0;
     int bonusGD = 0;
@@ -455,13 +454,14 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       activeEventDialog: newEventDialog,
       isHeatwaveActive: currentHeatwaveStatus,
       heatwaveTimeRemaining: currentHeatwaveTimer,
+      // --- BUG FIX: Using the newly calculated level variables! ---
       profile: currentProfile.copyWith(
-        level: currentProfile.level,
-        maxFuelCapacity: currentProfile.maxFuelCapacity,
-        goldenDinar: currentProfile.goldenDinar,
+        level: newLevel,
+        maxFuelCapacity: newMaxFuel,
+        goldenDinar: currentProfile.goldenDinar + bonusGD,
         fuelReservesLiters: remainingFuel,
-        // BUG FIX 1: Ensure balanceIqd never drops below 0!
-        balanceIqd: max(0.0, currentProfile.balanceIqd + netCashflow),
+        // BUG FIX: Don't forget to add the level-up bonus cash!
+        balanceIqd: max(0.0, currentProfile.balanceIqd + netCashflow + bonusBalance),
         totalCustomers: newCustomers,
         reputationStars: newReputation,
       ),
@@ -620,11 +620,10 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     }
   }
 
-  // --- NEW: UPGRADES LOGIC ---
   void upgradeFuelEfficiency() {
     int currentLevel = state.profile.globalFuelEfficiencyLevel;
-    int maxLevel = 10; // Max 50% reduction
-    int costGD = (currentLevel + 1) * 3; // Cost scales: 3, 6, 9, 12 Golden Dinars...
+    int maxLevel = 10;
+    int costGD = (currentLevel + 1) * 3;
 
     if (state.profile.goldenDinar >= costGD && currentLevel < maxLevel) {
       state = state.copyWith(
@@ -637,7 +636,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       print("Upgraded Fuel Efficiency to Level ${currentLevel + 1}");
     }
   }
-
 
   void hireFuelDriver() {
     double hiringBonus = 200000;
