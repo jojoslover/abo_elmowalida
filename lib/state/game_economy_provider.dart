@@ -23,7 +23,6 @@ class GameEvent {
   });
 }
 
-// --- NEW: Offline Report Model ---
 class OfflineReport {
   final int minutesAway;
   final double earnedIqd;
@@ -38,7 +37,13 @@ class OfflineReport {
 
 class GameStateContainer {
   final PlayerProfile profile;
-  final List<GeneratorState> generators;
+
+  // Multi-District Generator Storage
+  final Map<String, List<GeneratorState>> districtGenerators;
+
+  // Magical Getter: UI only sees generators in the current district
+  List<GeneratorState> get generators => districtGenerators[profile.currentDistrict] ?? [];
+
   final double currentMarketFuelPrice;
   final int priceTrend;
   final List<double> priceHistory;
@@ -48,13 +53,11 @@ class GameStateContainer {
   final GameEvent? activeEventDialog;
   final bool isHeatwaveActive;
   final int heatwaveTimeRemaining;
-
-  // --- NEW: Report State ---
   final OfflineReport? offlineReport;
 
   GameStateContainer({
     required this.profile,
-    required this.generators,
+    required this.districtGenerators,
     required this.currentMarketFuelPrice,
     required this.priceTrend,
     required this.priceHistory,
@@ -69,7 +72,7 @@ class GameStateContainer {
 
   GameStateContainer copyWith({
     PlayerProfile? profile,
-    List<GeneratorState>? generators,
+    Map<String, List<GeneratorState>>? districtGenerators,
     double? currentMarketFuelPrice,
     int? priceTrend,
     List<double>? priceHistory,
@@ -80,11 +83,11 @@ class GameStateContainer {
     bool? isHeatwaveActive,
     int? heatwaveTimeRemaining,
     OfflineReport? offlineReport,
-    bool clearOfflineReport = false, // Flag to dismiss the popup
+    bool clearOfflineReport = false,
   }) {
     return GameStateContainer(
       profile: profile ?? this.profile,
-      generators: generators ?? this.generators,
+      districtGenerators: districtGenerators ?? this.districtGenerators,
       currentMarketFuelPrice: currentMarketFuelPrice ?? this.currentMarketFuelPrice,
       priceTrend: priceTrend ?? this.priceTrend,
       priceHistory: priceHistory ?? this.priceHistory,
@@ -128,19 +131,25 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         maxFuelCapacity: 5000.0,
         totalCustomers: 8,
         reputationStars: 4.5,
+        hasTechnician: false,
+        hasFuelDriver: false,
+        unlockedDistricts: ['bayaa'],
+        currentDistrict: 'bayaa',
       ),
-      generators: [
-        const GeneratorState(
-          id: "gen_001",
-          modelName: "Scrap Tiger (Used)",
-          capacityAmps: 50,
-          fuelConsumptionPerHour: 12.0,
-          currentHealth: 0.95,
-          gridX: 100.0,
-          gridY: 300.0,
-          isRunning: true,
-        )
-      ],
+      districtGenerators: {
+        'bayaa': [
+          const GeneratorState(
+            id: "gen_001",
+            modelName: "Scrap Tiger (Used)",
+            capacityAmps: 50,
+            fuelConsumptionPerHour: 12.0,
+            currentHealth: 0.95,
+            gridX: 100.0,
+            gridY: 300.0,
+            isRunning: true,
+          )
+        ]
+      },
       currentMarketFuelPrice: baseFuelPrice,
       priceTrend: 0,
       priceHistory: List.filled(20, baseFuelPrice),
@@ -162,10 +171,20 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       if (doc.exists && doc.data() != null) {
         final data = doc.data()!;
         final loadedProfile = PlayerProfile.fromMap(data['profile']);
-        final List<dynamic> genList = data['generators'] ?? [];
-        final loadedGenerators = genList.map((g) => GeneratorState.fromMap(g)).toList();
 
-        // --- OFFLINE EARNINGS CALCULATION ---
+        // Load Districts with Legacy Support
+        Map<String, List<GeneratorState>> loadedDistrictGenerators = {};
+        if (data.containsKey('districtGenerators')) {
+          final Map<String, dynamic> dgMap = data['districtGenerators'];
+          dgMap.forEach((key, value) {
+            loadedDistrictGenerators[key] = (value as List).map((g) => GeneratorState.fromMap(g)).toList();
+          });
+        } else {
+          final List<dynamic> genList = data['generators'] ?? [];
+          loadedDistrictGenerators['bayaa'] = genList.map((g) => GeneratorState.fromMap(g)).toList();
+        }
+
+        // Offline Earnings Calculation across ALL districts
         int lastSavedEpoch = data['lastSavedEpoch'] ?? DateTime.now().millisecondsSinceEpoch;
         int secondsAway = (DateTime.now().millisecondsSinceEpoch - lastSavedEpoch) ~/ 1000;
 
@@ -173,24 +192,26 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         double addedOfflineIqd = 0.0;
         double burnedOfflineFuel = 0.0;
 
-        // Only calculate if they were away for more than 1 minute (60s)
+        // --- ADD MULTIPLIER HERE ---
+        double efficiencyMultiplier = 1.0 - (loadedProfile.globalFuelEfficiencyLevel * 0.05);
+
         if (secondsAway > 60) {
-          // Cap offline earnings at 4 hours (14400 seconds)
           int simulatedSeconds = min(secondsAway, 14400);
 
           double gridBurnPerSecond = 0.0;
           double gridProductionAmps = 0.0;
 
-          for (var gen in loadedGenerators) {
-            if (gen.isRunning && gen.currentHealth > 0.0) {
-              gridBurnPerSecond += (gen.fuelConsumptionPerHour / 3600.0);
-              gridProductionAmps += gen.capacityAmps;
+          for (var gens in loadedDistrictGenerators.values) {
+            for (var gen in gens) {
+              if (gen.isRunning && gen.currentHealth > 0.0) {
+                // --- APPLY MULTIPLIER TO BURN RATE ---
+                gridBurnPerSecond += ((gen.fuelConsumptionPerHour * efficiencyMultiplier) / 3600.0);
+                gridProductionAmps += gen.capacityAmps;
+              }
             }
           }
 
           double demandedAmps = loadedProfile.totalCustomers * ampsPerCustomer;
-
-          // Calculate how many seconds their fuel actually lasted
           double totalFuelNeeded = gridBurnPerSecond * simulatedSeconds;
           double actualSecondsRan = totalFuelNeeded > loadedProfile.fuelReservesLiters
               ? (gridBurnPerSecond > 0 ? loadedProfile.fuelReservesLiters / gridBurnPerSecond : 0)
@@ -198,7 +219,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
 
           burnedOfflineFuel = gridBurnPerSecond * actualSecondsRan;
 
-          // Calculate offline profits
           if (gridProductionAmps > 0) {
             double effectiveAmps = min(gridProductionAmps, demandedAmps);
             addedOfflineIqd = effectiveAmps * iqdPerAmpPerTick * actualSecondsRan;
@@ -211,7 +231,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           );
         }
 
-        // Apply offline math to the loaded profile
         final finalProfile = loadedProfile.copyWith(
           balanceIqd: loadedProfile.balanceIqd + addedOfflineIqd,
           fuelReservesLiters: max(0, loadedProfile.fuelReservesLiters - burnedOfflineFuel),
@@ -219,8 +238,8 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
 
         state = state.copyWith(
           profile: finalProfile,
-          generators: loadedGenerators,
-          offlineReport: report, // This triggers the UI popup!
+          districtGenerators: loadedDistrictGenerators,
+          offlineReport: report,
         );
 
       } else {
@@ -234,10 +253,15 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
   void _syncToFirebase() {
     try {
       final docId = state.profile.uid;
+
+      final serializedDistricts = state.districtGenerators.map(
+              (key, value) => MapEntry(key, value.map((g) => g.toMap()).toList())
+      );
+
       final payload = {
         'profile': state.profile.toMap(),
-        'generators': state.generators.map((g) => g.toMap()).toList(),
-        'lastSavedEpoch': DateTime.now().millisecondsSinceEpoch, // Use Epoch for easy math
+        'districtGenerators': serializedDistricts,
+        'lastSavedEpoch': DateTime.now().millisecondsSinceEpoch,
       };
       _db.collection('users').doc(docId).set(payload, SetOptions(merge: true));
     } catch (e) {
@@ -310,28 +334,71 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       if (updatedHistory.length > 20) updatedHistory.removeAt(0);
     }
 
-    var updatedGenerators = <GeneratorState>[];
+    var updatedDistrictGenerators = <String, List<GeneratorState>>{};
     double totalFuelBurnedThisTick = 0.0;
     double totalAmpsProduced = 0.0;
+    double employeeRepairCosts = 0.0;
 
-    for (var gen in state.generators) {
-      if (gen.isRunning && currentProfile.fuelReservesLiters > 0 && gen.currentHealth > 0.0) {
-        final double fuelBurnPerSecond = gen.fuelConsumptionPerHour / 3600.0;
-        totalFuelBurnedThisTick += fuelBurnPerSecond;
-        double structuralWear = currentHeatwaveStatus ? 0.005 : 0.001;
-        double newHealth = (gen.currentHealth - structuralWear).clamp(0.0, 1.0);
-        totalAmpsProduced += gen.capacityAmps;
-        updatedGenerators.add(gen.copyWith(
+    // --- ADD MULTIPLIER HERE ---
+    double efficiencyMultiplier = 1.0 - (currentProfile.globalFuelEfficiencyLevel * 0.05);
+
+    for (var entry in state.districtGenerators.entries) {
+      String districtId = entry.key;
+      List<GeneratorState> gens = entry.value;
+      var updatedGens = <GeneratorState>[];
+
+      for (var gen in gens) {
+        bool isRunning = gen.isRunning;
+        double newHealth = gen.currentHealth;
+
+        if (isRunning && currentProfile.fuelReservesLiters > 0 && newHealth > 0.0) {
+          // --- APPLY MULTIPLIER TO BURN RATE ---
+          final double fuelBurnPerSecond = (gen.fuelConsumptionPerHour * efficiencyMultiplier) / 3600.0;
+          totalFuelBurnedThisTick += fuelBurnPerSecond;
+          double structuralWear = currentHeatwaveStatus ? 0.005 : 0.001;
+          newHealth = (newHealth - structuralWear).clamp(0.0, 1.0);
+          totalAmpsProduced += gen.capacityAmps;
+        }
+
+        if (newHealth <= 0.0) {
+          isRunning = false;
+
+          if (currentProfile.hasTechnician && (currentProfile.balanceIqd - employeeRepairCosts) >= 45000) {
+            employeeRepairCosts += 45000;
+            newHealth = 1.0;
+            isRunning = true;
+            print("Technician auto-repaired ${gen.modelName} in $districtId!");
+          }
+        }
+
+        updatedGens.add(gen.copyWith(
           currentHealth: newHealth,
-          isRunning: newHealth > 0.0,
+          isRunning: isRunning,
         ));
-      } else {
-        updatedGenerators.add(gen.copyWith(isRunning: false));
       }
+      updatedDistrictGenerators[districtId] = updatedGens;
     }
 
     double remainingFuel = currentProfile.fuelReservesLiters - totalFuelBurnedThisTick;
     if (remainingFuel < 0) remainingFuel = 0;
+
+    double autoFuelCost = 0.0;
+    if (currentProfile.hasFuelDriver) {
+      if (remainingFuel < (currentProfile.maxFuelCapacity * 0.2) && newFuelPrice <= 600.0) {
+        double litersToBuy = currentProfile.maxFuelCapacity - remainingFuel;
+        double costToBuy = litersToBuy * newFuelPrice;
+
+        if (currentProfile.balanceIqd >= costToBuy) {
+          autoFuelCost = costToBuy;
+          remainingFuel += litersToBuy;
+          print("Fuel Driver automatically filled the tanks!");
+        }
+      }
+    }
+
+    double salaryDeductions = 0.0;
+    if (currentProfile.hasTechnician) salaryDeductions += 50.0;
+    if (currentProfile.hasFuelDriver) salaryDeductions += 50.0;
 
     int newCustomers = currentProfile.totalCustomers;
     int currentCampaignTime = state.campaignTimeRemaining;
@@ -363,6 +430,8 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       newReputation = (newReputation - 0.01).clamp(1.0, 5.0);
     }
 
+    double netCashflow = earnings - employeeRepairCosts - autoFuelCost - salaryDeductions;
+
     int newLevel = currentProfile.level;
     double bonusBalance = 0.0;
     int bonusGD = 0;
@@ -376,22 +445,22 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     }
 
     state = state.copyWith(
-      generators: updatedGenerators,
+      districtGenerators: updatedDistrictGenerators,
       currentMarketFuelPrice: newFuelPrice,
       priceTrend: currentTrend,
       priceHistory: updatedHistory,
-      activeCampaignName: currentCampaignName,
-      campaignTimeRemaining: currentCampaignTime,
-      customerAttractionChance: currentChance,
+      activeCampaignName: state.activeCampaignName,
+      campaignTimeRemaining: state.campaignTimeRemaining,
+      customerAttractionChance: state.customerAttractionChance,
       activeEventDialog: newEventDialog,
       isHeatwaveActive: currentHeatwaveStatus,
       heatwaveTimeRemaining: currentHeatwaveTimer,
       profile: currentProfile.copyWith(
-        level: newLevel,
-        maxFuelCapacity: newMaxFuel,
-        goldenDinar: currentProfile.goldenDinar + bonusGD,
+        level: currentProfile.level,
+        maxFuelCapacity: currentProfile.maxFuelCapacity,
+        goldenDinar: currentProfile.goldenDinar,
         fuelReservesLiters: remainingFuel,
-        balanceIqd: currentProfile.balanceIqd + earnings + bonusBalance,
+        balanceIqd: currentProfile.balanceIqd + netCashflow,
         totalCustomers: newCustomers,
         reputationStars: newReputation,
       ),
@@ -402,26 +471,41 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     state = state.copyWith(activeEventDialog: const GameEvent(title: "", description: "", icon: Icons.error, color: Colors.black));
   }
 
-  // --- NEW: Dismiss the Offline Report ---
   void dismissOfflineReport() {
     state = state.copyWith(clearOfflineReport: true);
   }
 
   void toggleGenerator(String id) {
-    state = state.copyWith(generators: state.generators.map((gen) {
+    String currentDist = state.profile.currentDistrict;
+    List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
+
+    var updatedGens = currentGens.map((gen) {
       if (gen.id == id && gen.currentHealth > 0.0) return gen.copyWith(isRunning: !gen.isRunning);
       return gen;
-    }).toList());
+    }).toList();
+
+    var newMap = Map<String, List<GeneratorState>>.from(state.districtGenerators);
+    newMap[currentDist] = updatedGens;
+
+    state = state.copyWith(districtGenerators: newMap);
     _syncToFirebase();
   }
 
   void repairGenerator(String id, double structuralCost) {
     if (state.profile.balanceIqd >= structuralCost) {
+      String currentDist = state.profile.currentDistrict;
+      List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
+
+      var updatedGens = currentGens.map((gen) {
+        return gen.id == id ? gen.copyWith(currentHealth: 1.0, isRunning: true) : gen;
+      }).toList();
+
+      var newMap = Map<String, List<GeneratorState>>.from(state.districtGenerators);
+      newMap[currentDist] = updatedGens;
+
       state = state.copyWith(
         profile: state.profile.copyWith(balanceIqd: state.profile.balanceIqd - structuralCost),
-        generators: state.generators.map((gen) {
-          return gen.id == id ? gen.copyWith(currentHealth: 1.0, isRunning: true) : gen;
-        }).toList(),
+        districtGenerators: newMap,
       );
       _syncToFirebase();
     }
@@ -441,8 +525,12 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
 
   void buyGenerator(String modelName, double cost, double amps, double fuelBurn) {
     if (state.profile.balanceIqd >= cost) {
+      String currentDist = state.profile.currentDistrict;
+      List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
+
       final newBalance = state.profile.balanceIqd - cost;
-      final double spawnOffset = state.generators.length * 80.0;
+      final double spawnOffset = currentGens.length * 80.0;
+
       final newGen = GeneratorState(
         id: "gen_${DateTime.now().millisecondsSinceEpoch}",
         modelName: modelName,
@@ -453,9 +541,13 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         gridY: 300.0,
         isRunning: true,
       );
+
+      var newMap = Map<String, List<GeneratorState>>.from(state.districtGenerators);
+      newMap[currentDist] = [...currentGens, newGen];
+
       state = state.copyWith(
         profile: state.profile.copyWith(balanceIqd: newBalance),
-        generators: [...state.generators, newGen],
+        districtGenerators: newMap,
       );
       _syncToFirebase();
     }
@@ -473,6 +565,87 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           balanceIqd: state.profile.balanceIqd - actualCost,
           fuelReservesLiters: state.profile.fuelReservesLiters + actualLitersToBuy,
         ),
+      );
+      _syncToFirebase();
+    }
+  }
+
+  void unlockDistrict(String districtId, double costIqd) {
+    if (state.profile.balanceIqd >= costIqd && !state.profile.unlockedDistricts.contains(districtId)) {
+      final newUnlocked = List<String>.from(state.profile.unlockedDistricts)..add(districtId);
+      state = state.copyWith(
+          profile: state.profile.copyWith(
+            balanceIqd: state.profile.balanceIqd - costIqd,
+            unlockedDistricts: newUnlocked,
+            currentDistrict: districtId,
+          )
+      );
+      _syncToFirebase();
+      print("Unlocked new district: $districtId");
+    }
+  }
+
+  void travelToDistrict(String districtId) {
+    if (state.profile.unlockedDistricts.contains(districtId) && state.profile.currentDistrict != districtId) {
+      state = state.copyWith(
+          profile: state.profile.copyWith(currentDistrict: districtId)
+      );
+      _syncToFirebase();
+      print("Traveled to: $districtId");
+    }
+  }
+
+  void manualSave() {
+    _syncToFirebase();
+    print("Manual save triggered.");
+  }
+
+  Future<void> hardReset() async {
+    state = _initialState();
+    _syncToFirebase();
+    print("Game Hard Reset completed.");
+  }
+
+  void hireTechnician() {
+    double hiringBonus = 150000;
+    if (state.profile.balanceIqd >= hiringBonus && !state.profile.hasTechnician) {
+      state = state.copyWith(
+          profile: state.profile.copyWith(
+            balanceIqd: state.profile.balanceIqd - hiringBonus,
+            hasTechnician: true,
+          )
+      );
+      _syncToFirebase();
+    }
+  }
+
+  // --- NEW: UPGRADES LOGIC ---
+  void upgradeFuelEfficiency() {
+    int currentLevel = state.profile.globalFuelEfficiencyLevel;
+    int maxLevel = 10; // Max 50% reduction
+    int costGD = (currentLevel + 1) * 3; // Cost scales: 3, 6, 9, 12 Golden Dinars...
+
+    if (state.profile.goldenDinar >= costGD && currentLevel < maxLevel) {
+      state = state.copyWith(
+          profile: state.profile.copyWith(
+            goldenDinar: state.profile.goldenDinar - costGD,
+            globalFuelEfficiencyLevel: currentLevel + 1,
+          )
+      );
+      _syncToFirebase();
+      print("Upgraded Fuel Efficiency to Level ${currentLevel + 1}");
+    }
+  }
+
+  
+  void hireFuelDriver() {
+    double hiringBonus = 200000;
+    if (state.profile.balanceIqd >= hiringBonus && !state.profile.hasFuelDriver) {
+      state = state.copyWith(
+          profile: state.profile.copyWith(
+            balanceIqd: state.profile.balanceIqd - hiringBonus,
+            hasFuelDriver: true,
+          )
       );
       _syncToFirebase();
     }

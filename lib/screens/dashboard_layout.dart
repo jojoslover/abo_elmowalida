@@ -3,6 +3,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../state/game_economy_provider.dart';
+import 'map_selection_overlay.dart';
+
 
 class RealtimeDashboardHud extends ConsumerWidget {
   const RealtimeDashboardHud({super.key});
@@ -34,6 +36,33 @@ class RealtimeDashboardHud extends ConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // --- NEW: Map Button Row ---
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.amber, width: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  ),
+                  icon: const Icon(Icons.map, color: Colors.amber, size: 16),
+                  label: const Text("WORLD MAP", style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold, fontSize: 12)),
+                  onPressed: () {
+                    // Open the map in full screen
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const MapSelectionOverlay()),
+                    );
+                  },
+                ),
+                // You can display current district name here if you want!
+                Text(
+                  "District: ${profile.currentDistrict.toUpperCase()}",
+                  style: const TextStyle(color: Colors.white54, fontSize: 10, letterSpacing: 1),
+                )
+              ],
+            ),
+            const SizedBox(height: 12),
             // --- TOP ROW: Player Level & Progress Bar ---
             Row(
               children: [

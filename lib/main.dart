@@ -20,6 +20,10 @@ import 'firebase_options.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'screens/offline_report_overlay.dart';
 
+import 'screens/employee_overlay.dart';
+import 'screens/settings_overlay.dart';
+
+import 'screens/upgrades_overlay.dart';
 
 void main() async {
   // 1. Ensure Flutter bindings are initialized before Firebase
@@ -64,39 +68,31 @@ class _GameScreenState extends State<GameScreen> {
     return Scaffold(
       body: Stack(
         children: [
+          // LAYER 1: The Base Game Canvas (Bottom)
           RiverpodAwareGameWidget(
             key: _gameWidgetKey,
             game: _game,
           ),
+
+          // LAYER 2: Live Statistics HUD (Top Banner)
           const Positioned(
             top: 0, left: 0, right: 0,
             child: RealtimeDashboardHud(),
           ),
 
-          // Bottom Left: Marketing
-          const MarketingOverlay(),
+          // LAYER 3: The UI Navigation Buttons
+          const MarketingOverlay(),  // Bottom Left
+          const FuelMarketOverlay(), // Bottom Center
+          const ShopOverlay(),       // Bottom Right
+          const EmployeeOverlay(),   // Bottom Right (Above Shop)
+          const UpgradesOverlay(),   // NEW - Bottom Left (Above Marketing)
+          const SettingsOverlay(),   // Top Right (Below HUD)
 
-          // Bottom Center: NEW Fuel Market
-          const FuelMarketOverlay(),
-
-          // Bottom Right: Shop
-          const ShopOverlay(),
-
+          // LAYER 4: Interactive Gameplay Modals
           const GeneratorDetailOverlay(),
 
-          // LAYER 4: Fuel Market
-          const FuelMarketOverlay(),
-
-          // LAYER 5: Shop
-          const ShopOverlay(),
-
-          // LAYER 6: Detail Overlay
-          const GeneratorDetailOverlay(),
-
-          // LAYER 7: NEW - Random Event Popups (Highest priority z-index)
+          // LAYER 5: Full-Screen Popups (Highest Z-Index, draws over everything)
           const RandomEventOverlay(),
-
-          // LAYER 8: NEW - Offline Earnings Welcome Screen
           const OfflineReportOverlay(),
         ],
 

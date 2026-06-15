@@ -71,6 +71,8 @@ class GeneratorState {
   }
 }
 
+// Add this over your existing PlayerProfile class in lib/models/game_models.dart
+
 @immutable
 class PlayerProfile {
   final String uid;
@@ -80,7 +82,14 @@ class PlayerProfile {
   final double fuelReservesLiters;
   final double maxFuelCapacity;
   final int totalCustomers;
-  final double reputationStars; // 1.0 to 5.0
+  final double reputationStars;
+  final bool hasTechnician;
+  final bool hasFuelDriver;
+  final List<String> unlockedDistricts;
+  final String currentDistrict;
+
+  // --- NEW: Premium Upgrades ---
+  final int globalFuelEfficiencyLevel;
 
   const PlayerProfile({
     required this.uid,
@@ -91,6 +100,11 @@ class PlayerProfile {
     required this.maxFuelCapacity,
     required this.totalCustomers,
     required this.reputationStars,
+    this.hasTechnician = false,
+    this.hasFuelDriver = false,
+    this.unlockedDistricts = const ['bayaa'],
+    this.currentDistrict = 'bayaa',
+    this.globalFuelEfficiencyLevel = 0, // Starts at level 0 (No buff)
   });
 
   PlayerProfile copyWith({
@@ -102,6 +116,11 @@ class PlayerProfile {
     double? maxFuelCapacity,
     int? totalCustomers,
     double? reputationStars,
+    bool? hasTechnician,
+    bool? hasFuelDriver,
+    List<String>? unlockedDistricts,
+    String? currentDistrict,
+    int? globalFuelEfficiencyLevel,
   }) {
     return PlayerProfile(
       uid: uid ?? this.uid,
@@ -112,6 +131,11 @@ class PlayerProfile {
       maxFuelCapacity: maxFuelCapacity ?? this.maxFuelCapacity,
       totalCustomers: totalCustomers ?? this.totalCustomers,
       reputationStars: reputationStars ?? this.reputationStars,
+      hasTechnician: hasTechnician ?? this.hasTechnician,
+      hasFuelDriver: hasFuelDriver ?? this.hasFuelDriver,
+      unlockedDistricts: unlockedDistricts ?? this.unlockedDistricts,
+      currentDistrict: currentDistrict ?? this.currentDistrict,
+      globalFuelEfficiencyLevel: globalFuelEfficiencyLevel ?? this.globalFuelEfficiencyLevel,
     );
   }
 
@@ -125,6 +149,11 @@ class PlayerProfile {
       'maxFuelCapacity': maxFuelCapacity,
       'totalCustomers': totalCustomers,
       'reputationStars': reputationStars,
+      'hasTechnician': hasTechnician,
+      'hasFuelDriver': hasFuelDriver,
+      'unlockedDistricts': unlockedDistricts,
+      'currentDistrict': currentDistrict,
+      'globalFuelEfficiencyLevel': globalFuelEfficiencyLevel,
     };
   }
 
@@ -138,6 +167,11 @@ class PlayerProfile {
       maxFuelCapacity: (map['maxFuelCapacity'] as num).toDouble(),
       totalCustomers: map['totalCustomers'] ?? 0,
       reputationStars: (map['reputationStars'] as num).toDouble(),
+      hasTechnician: map['hasTechnician'] ?? false,
+      hasFuelDriver: map['hasFuelDriver'] ?? false,
+      unlockedDistricts: List<String>.from(map['unlockedDistricts'] ?? ['bayaa']),
+      currentDistrict: map['currentDistrict'] ?? 'bayaa',
+      globalFuelEfficiencyLevel: map['globalFuelEfficiencyLevel'] ?? 0,
     );
   }
 }
