@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../state/game_economy_provider.dart';
 import '../state/audio_provider.dart';
+import 'bottom_action_dock.dart';
+
+
 
 class EmployeeOverlay extends ConsumerWidget {
   const EmployeeOverlay({super.key});
@@ -104,17 +107,12 @@ class EmployeeOverlay extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Floating button positioned above the Shop button
-    return Positioned(
-      bottom: 100,
-      right: 20,
-      child: FloatingActionButton.extended(
-        heroTag: "employee_btn",
-        backgroundColor: Colors.teal,
-        onPressed: () => _openEmployeeMenu(context, ref),
-        icon: const Icon(Icons.people, color: Colors.white),
-        label: const Text("STAFF", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      ),
+    return DockButton(
+      icon: Icons.people,
+      label: "STAFF",
+      color: Colors.tealAccent,
+      onTap: () => _openEmployeeMenu(context, ref),
     );
   }
+
 }

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../state/game_economy_provider.dart';
 import '../state/audio_provider.dart';
-
+import 'bottom_action_dock.dart';
 
 class ShopOverlay extends ConsumerWidget {
   const ShopOverlay({super.key});
@@ -135,15 +135,11 @@ class ShopOverlay extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Positioned(
-      bottom: 30,
-      right: 20,
-      child: FloatingActionButton.extended(
-        backgroundColor: Colors.amber,
-        onPressed: () => _openShopMenu(context, ref),
-        icon: const Icon(Icons.shopping_cart, color: Colors.black87),
-        label: const Text("SHOP", style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
-      ),
+    return DockButton(
+      icon: Icons.shopping_cart,
+      label: "SHOP",
+      color: Colors.blueAccent,
+      onTap: () => _openShopMenu(context, ref), // Or whatever your function is named
     );
   }
 }

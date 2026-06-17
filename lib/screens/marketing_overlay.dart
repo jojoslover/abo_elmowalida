@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../state/game_economy_provider.dart';
+import 'bottom_action_dock.dart';
 
 class MarketingOverlay extends ConsumerWidget {
   const MarketingOverlay({super.key});
@@ -96,21 +97,11 @@ class MarketingOverlay extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final gameState = ref.watch(gameEconomyProvider);
-    final isRunning = gameState.campaignTimeRemaining > 0;
-
-    return Positioned(
-      bottom: 30,
-      left: 20, // Placed on the bottom left to balance the Shop button on the bottom right
-      child: FloatingActionButton.extended(
-        backgroundColor: isRunning ? Colors.green : Colors.blueGrey,
-        onPressed: () => _openMarketingMenu(context, ref),
-        icon: Icon(isRunning ? Icons.campaign : Icons.add_alert, color: Colors.white),
-        label: Text(
-          isRunning ? "PROMO: ${gameState.campaignTimeRemaining}s" : "MARKETING",
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-      ),
+    return DockButton(
+      icon: Icons.campaign,
+      label: "MARKET",
+      color: Colors.purpleAccent,
+      onTap: () => _openMarketingMenu(context, ref),
     );
   }
 }

@@ -37,11 +37,8 @@ class OfflineReport {
 
 class GameStateContainer {
   final PlayerProfile profile;
-
-  // Multi-District Generator Storage
   final Map<String, List<GeneratorState>> districtGenerators;
 
-  // Magical Getter: UI only sees generators in the current district
   List<GeneratorState> get generators => districtGenerators[profile.currentDistrict] ?? [];
 
   final double currentMarketFuelPrice;
@@ -54,6 +51,11 @@ class GameStateContainer {
   final bool isHeatwaveActive;
   final int heatwaveTimeRemaining;
   final OfflineReport? offlineReport;
+
+  final int inGameHour;
+  final int inGameMinute;
+  final bool hasActiveWasta;
+  final int prestigeLevel;
 
   GameStateContainer({
     required this.profile,
@@ -68,6 +70,10 @@ class GameStateContainer {
     required this.isHeatwaveActive,
     required this.heatwaveTimeRemaining,
     required this.offlineReport,
+    required this.inGameHour,
+    required this.inGameMinute,
+    required this.hasActiveWasta,
+    required this.prestigeLevel,
   });
 
   GameStateContainer copyWith({
@@ -84,6 +90,10 @@ class GameStateContainer {
     int? heatwaveTimeRemaining,
     OfflineReport? offlineReport,
     bool clearOfflineReport = false,
+    int? inGameHour,
+    int? inGameMinute,
+    bool? hasActiveWasta,
+    int? prestigeLevel,
   }) {
     return GameStateContainer(
       profile: profile ?? this.profile,
@@ -98,6 +108,10 @@ class GameStateContainer {
       isHeatwaveActive: isHeatwaveActive ?? this.isHeatwaveActive,
       heatwaveTimeRemaining: heatwaveTimeRemaining ?? this.heatwaveTimeRemaining,
       offlineReport: clearOfflineReport ? null : (offlineReport ?? this.offlineReport),
+      inGameHour: inGameHour ?? this.inGameHour,
+      inGameMinute: inGameMinute ?? this.inGameMinute,
+      hasActiveWasta: hasActiveWasta ?? this.hasActiveWasta,
+      prestigeLevel: prestigeLevel ?? this.prestigeLevel,
     );
   }
 }
@@ -145,7 +159,7 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
             fuelConsumptionPerHour: 12.0,
             currentHealth: 0.95,
             gridX: 100.0,
-            gridY: 300.0,
+            gridY: 200.0,
             isRunning: true,
           )
         ]
@@ -160,6 +174,10 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       isHeatwaveActive: false,
       heatwaveTimeRemaining: 0,
       offlineReport: null,
+      inGameHour: 8,
+      inGameMinute: 0,
+      hasActiveWasta: false,
+      prestigeLevel: 0,
     );
   }
 
@@ -172,7 +190,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         final data = doc.data()!;
         final loadedProfile = PlayerProfile.fromMap(data['profile']);
 
-        // Load Districts with Legacy Support
         Map<String, List<GeneratorState>> loadedDistrictGenerators = {};
         if (data.containsKey('districtGenerators')) {
           final Map<String, dynamic> dgMap = data['districtGenerators'];
@@ -184,7 +201,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           loadedDistrictGenerators['bayaa'] = genList.map((g) => GeneratorState.fromMap(g)).toList();
         }
 
-        // Offline Earnings Calculation across ALL districts
         int lastSavedEpoch = data['lastSavedEpoch'] ?? DateTime.now().millisecondsSinceEpoch;
         int secondsAway = (DateTime.now().millisecondsSinceEpoch - lastSavedEpoch) ~/ 1000;
 
@@ -192,7 +208,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         double addedOfflineIqd = 0.0;
         double burnedOfflineFuel = 0.0;
 
-        // --- ADD MULTIPLIER HERE ---
         double efficiencyMultiplier = 1.0 - (loadedProfile.globalFuelEfficiencyLevel * 0.05);
 
         if (secondsAway > 60) {
@@ -204,7 +219,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           for (var gens in loadedDistrictGenerators.values) {
             for (var gen in gens) {
               if (gen.isRunning && gen.currentHealth > 0.0) {
-                // --- APPLY MULTIPLIER TO BURN RATE ---
                 gridBurnPerSecond += ((gen.fuelConsumptionPerHour * efficiencyMultiplier) / 3600.0);
                 gridProductionAmps += gen.capacityAmps;
               }
@@ -240,6 +254,10 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           profile: finalProfile,
           districtGenerators: loadedDistrictGenerators,
           offlineReport: report,
+          inGameHour: data['inGameHour'] ?? 8,
+          inGameMinute: data['inGameMinute'] ?? 0,
+          hasActiveWasta: data['hasActiveWasta'] ?? false,
+          prestigeLevel: data['prestigeLevel'] ?? 0,
         );
 
       } else {
@@ -262,6 +280,10 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         'profile': state.profile.toMap(),
         'districtGenerators': serializedDistricts,
         'lastSavedEpoch': DateTime.now().millisecondsSinceEpoch,
+        'inGameHour': state.inGameHour,
+        'inGameMinute': state.inGameMinute,
+        'hasActiveWasta': state.hasActiveWasta,
+        'prestigeLevel': state.prestigeLevel,
       };
       _db.collection('users').doc(docId).set(payload, SetOptions(merge: true));
     } catch (e) {
@@ -285,8 +307,64 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     return (currentLevel + 1) * 15;
   }
 
+  // --- NEW: SAVE GENERATOR DRAG POSITION ---
+  void updateGeneratorPosition(String id, double x, double y) {
+    String currentDist = state.profile.currentDistrict;
+    List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
+
+    var updatedGens = currentGens.map((gen) {
+      if (gen.id == id) return gen.copyWith(gridX: x, gridY: y);
+      return gen;
+    }).toList();
+
+    var newMap = Map<String, List<GeneratorState>>.from(state.districtGenerators);
+    newMap[currentDist] = updatedGens;
+
+    state = state.copyWith(districtGenerators: newMap);
+    _syncToFirebase();
+  }
+  // -----------------------------------------
+
+  void cutWastaCable() {
+    if (state.hasActiveWasta) {
+      state = state.copyWith(
+        hasActiveWasta: false,
+        profile: state.profile.copyWith(
+          reputationStars: max(1.0, state.profile.reputationStars - 1.0),
+        ),
+      );
+      _syncToFirebase();
+    }
+  }
+
+  void prestigeReset() {
+    if (state.profile.level >= 5) {
+      final nextPrestige = state.prestigeLevel + 1;
+      state = _initialState().copyWith(
+        prestigeLevel: nextPrestige,
+        profile: _initialState().profile.copyWith(
+          balanceIqd: 300000.0,
+          goldenDinar: 15,
+        ),
+      );
+      _syncToFirebase();
+    }
+  }
+
   void _processEconomyTick() {
     _tickCounter++;
+
+    int newMin = state.inGameMinute + 15;
+    int newHour = state.inGameHour;
+    if (newMin >= 60) {
+      newMin = 0;
+      newHour = (newHour + 1) % 24;
+    }
+
+    bool currentWasta = state.hasActiveWasta;
+    if (!currentWasta && _tickCounter % 45 == 0 && _random.nextDouble() < 0.20) {
+      currentWasta = true;
+    }
 
     bool currentHeatwaveStatus = state.isHeatwaveActive;
     int currentHeatwaveTimer = state.heatwaveTimeRemaining;
@@ -365,7 +443,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
             employeeRepairCosts += 45000;
             newHealth = 1.0;
             isRunning = true;
-            print("Technician auto-repaired ${gen.modelName} in $districtId!");
           }
         }
 
@@ -389,7 +466,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         if (currentProfile.balanceIqd >= costToBuy) {
           autoFuelCost = costToBuy;
           remainingFuel += litersToBuy;
-          print("Fuel Driver automatically filled the tanks!");
         }
       }
     }
@@ -412,17 +488,26 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       }
     }
 
-    double totalAmpsDemanded = newCustomers * ampsPerCustomer;
+    bool isNight = newHour >= 18 || newHour < 6;
+    double demandPerCustomer = isNight ? (ampsPerCustomer * 2) : ampsPerCustomer;
+    double totalAmpsDemanded = newCustomers * demandPerCustomer;
+
+    if (currentWasta) {
+      totalAmpsDemanded += 25.0;
+    }
+
     double earnings = 0.0;
     double newReputation = currentProfile.reputationStars;
 
     if (totalAmpsProduced > 0) {
       if (totalAmpsProduced >= totalAmpsDemanded) {
-        earnings = totalAmpsDemanded * iqdPerAmpPerTick;
+        double prestigeBonusMultiplier = 1.0 + (state.prestigeLevel * 0.25);
+        earnings = (newCustomers * demandPerCustomer * iqdPerAmpPerTick) * prestigeBonusMultiplier;
         newReputation = (newReputation + 0.001).clamp(1.0, 5.0);
       } else {
-        earnings = totalAmpsProduced * iqdPerAmpPerTick;
-        newReputation = (newReputation - 0.005).clamp(1.0, 5.0);
+        double workingRatio = totalAmpsProduced / totalAmpsDemanded;
+        earnings = totalAmpsProduced * iqdPerAmpPerTick * (1.0 + state.prestigeLevel * 0.25);
+        newReputation = (newReputation - (0.005 * (1.0 - workingRatio))).clamp(1.0, 5.0);
       }
     } else {
       newReputation = (newReputation - 0.01).clamp(1.0, 5.0);
@@ -430,7 +515,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
 
     double netCashflow = earnings - employeeRepairCosts - autoFuelCost - salaryDeductions;
 
-    // --- BUG FIX: Calculating level ups safely ---
     int newLevel = currentProfile.level;
     double bonusBalance = 0.0;
     int bonusGD = 0;
@@ -454,13 +538,14 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       activeEventDialog: newEventDialog,
       isHeatwaveActive: currentHeatwaveStatus,
       heatwaveTimeRemaining: currentHeatwaveTimer,
-      // --- BUG FIX: Using the newly calculated level variables! ---
+      inGameHour: newHour,
+      inGameMinute: newMin,
+      hasActiveWasta: currentWasta,
       profile: currentProfile.copyWith(
         level: newLevel,
         maxFuelCapacity: newMaxFuel,
         goldenDinar: currentProfile.goldenDinar + bonusGD,
         fuelReservesLiters: remainingFuel,
-        // BUG FIX: Don't forget to add the level-up bonus cash!
         balanceIqd: max(0.0, currentProfile.balanceIqd + netCashflow + bonusBalance),
         totalCustomers: newCustomers,
         reputationStars: newReputation,
@@ -530,7 +615,13 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
 
       final newBalance = state.profile.balanceIqd - cost;
-      final double spawnOffset = currentGens.length * 80.0;
+
+      final int index = currentGens.length;
+      final int col = index % 3;
+      final int row = index ~/ 3;
+
+      final double spawnX = 100.0 + (col * 240.0);
+      final double spawnY = 200.0 + (row * 180.0);
 
       final newGen = GeneratorState(
         id: "gen_${DateTime.now().millisecondsSinceEpoch}",
@@ -538,8 +629,8 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
         capacityAmps: amps,
         fuelConsumptionPerHour: fuelBurn,
         currentHealth: 1.0,
-        gridX: 100.0 + spawnOffset,
-        gridY: 300.0,
+        gridX: spawnX,
+        gridY: spawnY,
         isRunning: true,
       );
 
@@ -582,7 +673,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           )
       );
       _syncToFirebase();
-      print("Unlocked new district: $districtId");
     }
   }
 
@@ -592,19 +682,16 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           profile: state.profile.copyWith(currentDistrict: districtId)
       );
       _syncToFirebase();
-      print("Traveled to: $districtId");
     }
   }
 
   void manualSave() {
     _syncToFirebase();
-    print("Manual save triggered.");
   }
 
   Future<void> hardReset() async {
     state = _initialState();
     _syncToFirebase();
-    print("Game Hard Reset completed.");
   }
 
   void hireTechnician() {
@@ -633,7 +720,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           )
       );
       _syncToFirebase();
-      print("Upgraded Fuel Efficiency to Level ${currentLevel + 1}");
     }
   }
 

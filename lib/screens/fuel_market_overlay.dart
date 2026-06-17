@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_chart/fl_chart.dart'; // NEW: The charting library
 import '../state/game_economy_provider.dart';
+import 'bottom_action_dock.dart';
+
 
 class FuelMarketOverlay extends ConsumerWidget {
   const FuelMarketOverlay({super.key});
@@ -26,20 +28,15 @@ class FuelMarketOverlay extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Positioned(
-      bottom: 30,
-      left: 0,
-      right: 0,
-      child: Center(
-        child: FloatingActionButton.extended(
-          backgroundColor: Colors.redAccent,
-          onPressed: () => _openMarketMenu(context, ref),
-          icon: const Icon(Icons.show_chart, color: Colors.white),
-          label: const Text("FUEL MARKET", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        ),
-      ),
+    return DockButton(
+      icon: Icons.local_gas_station,
+      label: "FUEL",
+      color: Colors.orangeAccent,
+      // BUG FIX: Changed _openFuelMenu to _openMarketMenu to match the function name above
+      onTap: () => _openMarketMenu(context, ref),
     );
   }
+
 }
 
 class FuelMarketSheet extends ConsumerWidget {
