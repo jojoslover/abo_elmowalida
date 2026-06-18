@@ -9,6 +9,7 @@ import 'package:flame_riverpod/flame_riverpod.dart';
 import '../state/game_economy_provider.dart';
 import '../models/game_models.dart';
 import 'generator_component.dart';
+import 'house_component.dart'; // NEW: Import the neighborhood component
 
 class GridBackground extends PositionComponent {
   GridBackground() : super(size: Vector2(10000, 10000), position: Vector2(-5000, -5000));
@@ -52,7 +53,6 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
   late double _startZoom;
   late NightFilterOverlay _nightOverlay;
 
-  // FIX: The Engine now controls generator dragging to prevent gesture conflicts
   GeneratorComponent? _draggedGenerator;
   Vector2? _dragStartPosition;
 
@@ -68,23 +68,20 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
     camera.viewfinder.zoom = 1.0;
   }
 
-  // --- THE UNIFIED MASTER GESTURE CONTROLLER ---
   @override
   void onScaleStart(ScaleStartInfo info) {
     _startZoom = camera.viewfinder.zoom;
     _draggedGenerator = null;
     _dragStartPosition = null;
 
-    // Convert the screen touch location to exact World coordinates
     final screenPoint = Vector2(info.raw.localFocalPoint.dx, info.raw.localFocalPoint.dy);
     final worldPoint = camera.globalToLocal(screenPoint);
 
-    // Check if the user's finger landed directly on a Generator
     for (final comp in world.children.whereType<GeneratorComponent>()) {
       if (comp.containsPoint(worldPoint)) {
         _draggedGenerator = comp;
         _dragStartPosition = comp.position.clone();
-        break; // Stop looking once we find the touched generator
+        break;
       }
     }
   }
@@ -93,7 +90,6 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
   void onScaleUpdate(ScaleUpdateInfo info) {
     final currentScale = info.scale.global;
 
-    // 1. ZOOMING: If the scale changes, pinch the camera (ignore dragging)
     if (!currentScale.isIdentity()) {
       camera.viewfinder.zoom = (_startZoom * currentScale.y).clamp(0.3, 3.0);
       return;
@@ -102,27 +98,22 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
     final delta = info.delta.global;
     if (delta.isZero()) return;
 
-    // 2. DRAGGING GENERATOR: If we grabbed a machine, move it across the grass
     if (_draggedGenerator != null) {
       _draggedGenerator!.position += delta / camera.viewfinder.zoom;
       return;
     }
 
-    // 3. PANNING CAMERA: If we touched empty grass, pan the world
     camera.viewfinder.position -= delta / camera.viewfinder.zoom;
   }
 
   @override
   void onScaleEnd(ScaleEndInfo info) {
     if (_draggedGenerator != null && _dragStartPosition != null) {
-      // Calculate how far the user actually dragged the machine
       final distanceMoved = _draggedGenerator!.position.distanceTo(_dragStartPosition!);
 
       if (distanceMoved < 5.0) {
-        // TAP DETECTED: They didn't really move it. Open the detail menu!
         ref.read(selectedGeneratorIdProvider.notifier).state = _draggedGenerator!.genState.id;
       } else {
-        // DRAG DETECTED: They dragged it! Save the new permanent location to Riverpod!
         ref.read(gameEconomyProvider.notifier).updateGeneratorPosition(
           _draggedGenerator!.genState.id,
           _draggedGenerator!.position.x,
@@ -134,7 +125,6 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
       _dragStartPosition = null;
     }
   }
-  // ---------------------------------------------
 
   @override
   void onScroll(PointerScrollInfo info) {
@@ -149,7 +139,10 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
     final currentDistrict = gameState.profile.currentDistrict;
     final stateGenerators = gameState.generators;
 
+    // 1. Calculate Day/Night Optics
     final hour = gameState.inGameHour;
+    bool isNight = hour >= 18 || hour < 6;
+
     if (hour >= 18 && hour < 21) {
       _nightOverlay.currentOpacity = ((hour - 18) + (gameState.inGameMinute / 60.0)) * 0.15;
     } else if (hour >= 21 || hour < 4) {
@@ -160,15 +153,56 @@ class TycoonGame extends FlameGame with RiverpodGameMixin, ScaleDetector, Scroll
       _nightOverlay.currentOpacity = 0.0;
     }
 
+    // 2. Calculate Power Grid Health for the Houses
+    double totalProduced = stateGenerators.where((g) => g.isRunning).fold(0.0, (sum, g) => sum + g.capacityAmps);
+    double demandPerCustomer = isNight ? 10.0 : 5.0;
+    double totalDemanded = (gameState.profile.totalCustomers * demandPerCustomer) + (gameState.hasActiveWasta ? 25.0 : 0.0);
+    bool hasPower = totalProduced >= totalDemanded;
+
     if (_lastKnownDistrict != currentDistrict) {
       _transitionToNewDistrict(currentDistrict, stateGenerators);
     } else {
       _syncGenerators(stateGenerators);
+      // Sync the visual neighborhood
+      _syncHouses(gameState.profile.totalCustomers, isNight, hasPower);
     }
   }
 
+  // --- NEW: THE NEIGHBORHOOD BUILDER ---
+  void _syncHouses(int totalCustomers, bool isNight, bool hasPower) {
+    final visualHouses = world.children.whereType<HouseComponent>().toList();
+
+    // If the state has more customers than visual houses, build new ones!
+    while (visualHouses.length < totalCustomers) {
+      int index = visualHouses.length;
+
+      // Neighborhood Math: Spawn them in neat rows far above the starting generators
+      double houseX = (index % 10) * 100.0; // 10 houses per row
+      double houseY = -150.0 - (index ~/ 10) * 120.0; // Stack rows upwards
+
+      final newHouse = HouseComponent(
+        position: Vector2(houseX, houseY),
+        isNight: isNight,
+        hasPower: hasPower,
+      );
+
+      world.add(newHouse);
+      visualHouses.add(newHouse);
+    }
+
+    // Instantly push the Day/Night and Power states to all existing houses
+    for (var house in visualHouses) {
+      house.updateState(newIsNight: isNight, newHasPower: hasPower);
+    }
+  }
+
+  // -------------------------------------
+
   void _transitionToNewDistrict(String newDistrict, List<GeneratorState> newGenerators) {
+    // Wipe everything (Generators AND Houses) when moving to a new district
     world.children.whereType<GeneratorComponent>().forEach((comp) => comp.removeFromParent());
+    world.children.whereType<HouseComponent>().forEach((comp) => comp.removeFromParent());
+
     _lastKnownDistrict = newDistrict;
 
     for (var genState in newGenerators) {

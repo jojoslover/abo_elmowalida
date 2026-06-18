@@ -307,7 +307,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     return (currentLevel + 1) * 15;
   }
 
-  // --- NEW: SAVE GENERATOR DRAG POSITION ---
   void updateGeneratorPosition(String id, double x, double y) {
     String currentDist = state.profile.currentDistrict;
     List<GeneratorState> currentGens = state.districtGenerators[currentDist] ?? [];
@@ -323,7 +322,6 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     state = state.copyWith(districtGenerators: newMap);
     _syncToFirebase();
   }
-  // -----------------------------------------
 
   void cutWastaCable() {
     if (state.hasActiveWasta) {
@@ -488,8 +486,21 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
       }
     }
 
+    // --- DISTRICT LOGIC MULTIPLIERS ---
+    double districtIncomeMultiplier = 1.0;
+    double districtDemandMultiplier = 1.0;
+
+    if (currentProfile.currentDistrict == 'karrada') {
+      districtIncomeMultiplier = 2.0; // Rich area, double income
+      districtDemandMultiplier = 1.2; // 20% more power needed
+    } else if (currentProfile.currentDistrict == 'mansour') {
+      districtIncomeMultiplier = 3.0; // VIP area, triple income
+      districtDemandMultiplier = 1.5; // 50% more power needed
+    }
+
     bool isNight = newHour >= 18 || newHour < 6;
-    double demandPerCustomer = isNight ? (ampsPerCustomer * 2) : ampsPerCustomer;
+    double baseDemand = isNight ? (ampsPerCustomer * 2) : ampsPerCustomer;
+    double demandPerCustomer = baseDemand * districtDemandMultiplier;
     double totalAmpsDemanded = newCustomers * demandPerCustomer;
 
     if (currentWasta) {
@@ -502,12 +513,21 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
     if (totalAmpsProduced > 0) {
       if (totalAmpsProduced >= totalAmpsDemanded) {
         double prestigeBonusMultiplier = 1.0 + (state.prestigeLevel * 0.25);
-        earnings = (newCustomers * demandPerCustomer * iqdPerAmpPerTick) * prestigeBonusMultiplier;
+        earnings = (newCustomers * demandPerCustomer * iqdPerAmpPerTick) * prestigeBonusMultiplier * districtIncomeMultiplier;
         newReputation = (newReputation + 0.001).clamp(1.0, 5.0);
       } else {
         double workingRatio = totalAmpsProduced / totalAmpsDemanded;
-        earnings = totalAmpsProduced * iqdPerAmpPerTick * (1.0 + state.prestigeLevel * 0.25);
+        earnings = totalAmpsProduced * iqdPerAmpPerTick * (1.0 + state.prestigeLevel * 0.25) * districtIncomeMultiplier;
         newReputation = (newReputation - (0.005 * (1.0 - workingRatio))).clamp(1.0, 5.0);
+
+        // MANSOUR ZERO-TOLERANCE PENALTY
+        if (currentProfile.currentDistrict == 'mansour' && newCustomers > 0) {
+          // If power drops even a little bit in Mansour, customers instantly leave!
+          if (_random.nextDouble() < 0.3) {
+            newCustomers -= 1;
+            print("MANSOUR PENALTY: Customer left due to low power!");
+          }
+        }
       }
     } else {
       newReputation = (newReputation - 0.01).clamp(1.0, 5.0);
@@ -669,7 +689,7 @@ class GameEconomyNotifier extends StateNotifier<GameStateContainer> {
           profile: state.profile.copyWith(
             balanceIqd: state.profile.balanceIqd - costIqd,
             unlockedDistricts: newUnlocked,
-            currentDistrict: districtId,
+            currentDistrict: districtId, // Automatically travel there upon purchase
           )
       );
       _syncToFirebase();
